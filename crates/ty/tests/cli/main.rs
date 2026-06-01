@@ -7,6 +7,7 @@ mod python_environment;
 mod rule;
 mod rule_selection;
 mod scripts;
+mod uv_workspace;
 
 use anyhow::Context as _;
 use insta::Settings;
