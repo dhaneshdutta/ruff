@@ -186,10 +186,11 @@ impl System for LSPSystem {
         &self,
         program: &str,
         args: &[&str],
+        environment: &[(&str, &str)],
         current_directory: &SystemPath,
     ) -> Result<Output> {
         self.native_system
-            .run_command(program, args, current_directory)
+            .run_command(program, args, environment, current_directory)
     }
 
     fn source_type(&self, path: &SystemPath) -> Option<PySourceType> {

@@ -114,6 +114,32 @@ fn explicit_paths_filter_promoted_workspace() -> anyhow::Result<()> {
 
 #[cfg(feature = "test-uv")]
 #[test]
+fn forwards_active_environment_to_uv() -> anyhow::Result<()> {
+    let case = workspace_case()?;
+    let environment = case.root().join("isolated");
+    let mut command = command_with_uv(&case);
+    command
+        .current_dir(case.root().join("packages/member"))
+        .env("VIRTUAL_ENV", &environment)
+        .env_remove("UV_PROJECT_ENVIRONMENT");
+
+    assert_cmd_snapshot!(command, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    All checks passed!
+
+    ----- stderr -----
+    ");
+
+    assert!(environment.is_dir());
+    assert!(!case.root().join(".venv").exists());
+
+    Ok(())
+}
+
+#[cfg(feature = "test-uv")]
+#[test]
 fn nested_ty_configuration_does_not_check_parent_workspace_member() -> anyhow::Result<()> {
     let case = workspace_case()?;
     case.write_file("packages/member/member.py", "value: int = 'wrong'")?;

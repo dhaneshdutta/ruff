@@ -101,14 +101,15 @@ pub trait System: Debug + Sync + Send {
     /// Find an executable binary's path by name.
     fn which(&self, binary_name: &str) -> WhichResult;
 
-    /// Runs a command in the given working directory and returns its output.
+    /// Runs a command with the given environment overrides and working directory, returning its output.
     fn run_command(
         &self,
         program: &str,
         args: &[&str],
+        environment: &[(&str, &str)],
         current_directory: &SystemPath,
     ) -> Result<Output> {
-        let _ = (program, args, current_directory);
+        let _ = (program, args, environment, current_directory);
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
             "running commands is not supported by this system",

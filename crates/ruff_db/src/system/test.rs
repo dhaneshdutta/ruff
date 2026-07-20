@@ -145,9 +145,11 @@ impl System for TestSystem {
         &self,
         program: &str,
         args: &[&str],
+        environment: &[(&str, &str)],
         current_directory: &SystemPath,
     ) -> Result<Output> {
-        self.system().run_command(program, args, current_directory)
+        self.system()
+            .run_command(program, args, environment, current_directory)
     }
 
     fn read_directory<'a>(

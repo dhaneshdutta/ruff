@@ -416,6 +416,10 @@ impl ProjectMetadata {
         self.uv_workspace.as_ref().and_then(uv::UvWorkspace::member)
     }
 
+    pub fn has_uv_workspace(&self) -> bool {
+        self.uv_workspace.is_some()
+    }
+
     /// Applies lower-precedence options to this project.
     ///
     /// Options applied later take precedence over options applied earlier, but all fallback options

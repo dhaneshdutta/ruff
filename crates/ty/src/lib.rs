@@ -164,6 +164,12 @@ fn run_check(args: CheckCommand) -> anyhow::Result<ExitStatus> {
         None => ProjectMetadata::discover(&project_path, &system)?,
     };
 
+    if watch && project_metadata.has_uv_workspace() {
+        return Err(anyhow!(
+            "`--watch` is not supported with uv workspace integration"
+        ));
+    }
+
     // Use uv to discover workspace settings without checking sibling workspace members by default.
     if check_paths.is_empty()
         && explicit_project_path.is_none()
