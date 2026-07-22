@@ -200,7 +200,15 @@ impl ProjectMetadata {
         Self::discover_with_uv_workspace(path, system, uv_workspace)
     }
 
-    pub fn discover_with_uv_workspace(
+    /// Discovers the closest project without considering uv workspace metadata.
+    pub fn discover_without_uv(
+        path: &SystemPath,
+        system: &dyn System,
+    ) -> Result<ProjectMetadata, ProjectMetadataError> {
+        Self::discover_with_uv_workspace(path, system, None)
+    }
+
+    fn discover_with_uv_workspace(
         path: &SystemPath,
         system: &dyn System,
         uv_workspace: Option<uv::UvWorkspace>,
@@ -423,7 +431,7 @@ impl ProjectMetadata {
     /// Applies lower-precedence options to this project.
     ///
     /// Options applied later take precedence over options applied earlier, but all fallback options
-    /// have lower precedence than the raw and user-level options.
+    /// have lower precedence than the raw, uv workspace, and user-level options.
     pub fn apply_fallback_options(&mut self, options: Options) {
         if let Some(existing) = self.fallback_options.as_mut() {
             let previous = std::mem::replace(existing.as_mut(), options);
@@ -993,9 +1001,6 @@ unclosed table, expected `]`
         ])?;
 
         let metadata = serde_json::json!({
-            "schema": {
-                "version": "preview",
-            },
             "workspace_root": root,
             "environment": {
                 "root": environment,
@@ -1545,9 +1550,6 @@ unclosed table, expected `]`
         system: &TestSystem,
     ) -> anyhow::Result<UvWorkspace> {
         let metadata = serde_json::json!({
-            "schema": {
-                "version": "preview",
-            },
             "workspace_root": root,
             "requires_python": ">=3.8",
             "members": [{

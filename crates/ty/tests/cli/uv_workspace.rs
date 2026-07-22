@@ -64,17 +64,16 @@ fn uses_uv_workspace_root_without_checking_siblings() -> anyhow::Result<()> {
         "packages/member/member.py",
         "import shared\nvalue: int = 'wrong'",
     )?;
-    case.write_file("packages/member/src/nested.py", "")?;
 
     let mut command = command_with_uv(&case);
-    command.current_dir(case.root().join("packages/member/src"));
+    command.current_dir(case.root().join("packages/member"));
 
     assert_cmd_snapshot!(command, @r#"
     success: false
     exit_code: 1
     ----- stdout -----
     error[invalid-assignment]: Object of type `Literal["wrong"]` is not assignable to `int`
-     --> <temp_dir>/packages/member/member.py:2:8
+     --> member.py:2:8
       |
     2 | value: int = 'wrong'
       |        ---   ^^^^^^^ Incompatible value of type `Literal["wrong"]`
@@ -93,21 +92,20 @@ fn uses_uv_workspace_root_without_checking_siblings() -> anyhow::Result<()> {
 
 #[cfg(feature = "test-uv")]
 #[test]
-fn explicit_paths_filter_promoted_workspace() -> anyhow::Result<()> {
+fn explicit_path_disables_uv_workspace_discovery() -> anyhow::Result<()> {
     let case = workspace_case()?;
+    case.write_file("shared.py", "value: int = 1")?;
+    case.write_file("packages/member/member.py", "import shared")?;
+
     let mut command = command_with_uv(&case);
     command
         .current_dir(case.root().join("packages/member"))
-        .arg(".");
+        .arg("member.py");
 
-    assert_cmd_snapshot!(command, @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    All checks passed!
-
-    ----- stderr -----
-    ");
+    let output = command.output()?;
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(!output.status.success());
+    assert!(stdout.contains("Cannot resolve imported module `shared`"));
 
     Ok(())
 }
@@ -134,58 +132,6 @@ fn forwards_active_environment_to_uv() -> anyhow::Result<()> {
 
     assert!(environment.is_dir());
     assert!(!case.root().join(".venv").exists());
-
-    Ok(())
-}
-
-#[cfg(feature = "test-uv")]
-#[test]
-fn nested_ty_configuration_does_not_check_parent_workspace_member() -> anyhow::Result<()> {
-    let case = workspace_case()?;
-    case.write_file("packages/member/member.py", "value: int = 'wrong'")?;
-    case.write_file(
-        "packages/member/sub/ty.toml",
-        r#"
-[environment]
-python-version = "3.8"
-"#,
-    )?;
-    case.write_file("packages/member/sub/inside.py", "value: int = 1")?;
-
-    let mut command = command_with_uv(&case);
-    command.current_dir(case.root().join("packages/member/sub"));
-
-    assert_cmd_snapshot!(command, @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    All checks passed!
-
-    ----- stderr -----
-    ");
-
-    Ok(())
-}
-
-#[test]
-fn explicit_project_disables_uv_workspace_discovery() -> anyhow::Result<()> {
-    let case = workspace_case()?;
-    let mut command = case.command();
-    command
-        .current_dir(case.root().join("packages/member"))
-        .env("TY_UV", "1")
-        .env("UV", case.root().join("missing-uv"))
-        .arg("--project")
-        .arg(".");
-
-    assert_cmd_snapshot!(command, @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    All checks passed!
-
-    ----- stderr -----
-    ");
 
     Ok(())
 }

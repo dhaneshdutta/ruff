@@ -113,7 +113,7 @@ fn run_check(args: CheckCommand) -> anyhow::Result<ExitStatus> {
             })?
     };
 
-    let explicit_project_path = args
+    let project_path = args
         .project
         .as_ref()
         .map(|project| {
@@ -125,13 +125,9 @@ fn run_check(args: CheckCommand) -> anyhow::Result<ExitStatus> {
                 ))
             }
         })
-        .transpose()?;
-    let project_path = explicit_project_path
-        .as_deref()
-        .unwrap_or(&cwd)
-        .to_path_buf();
+        .transpose()?
+        .unwrap_or_else(|| cwd.clone());
 
-    let system = OsSystem::new(&cwd);
     let mut check_paths: Vec<_> = args
         .paths
         .iter()
@@ -145,6 +141,7 @@ fn run_check(args: CheckCommand) -> anyhow::Result<ExitStatus> {
         MainLoopMode::Check
     };
 
+    let system = OsSystem::new(&cwd);
     let watch = args.watch;
     let exit_zero = args.exit_zero;
     let memory_report = std::env::var(EnvVars::TY_MEMORY_REPORT).ok();
@@ -158,10 +155,10 @@ fn run_check(args: CheckCommand) -> anyhow::Result<ExitStatus> {
         Some(config_file) => {
             ProjectMetadata::from_config_file(config_file.clone(), &project_path, &system)?
         }
-        None if explicit_project_path.is_some() => {
-            ProjectMetadata::discover_with_uv_workspace(&project_path, &system, None)?
-        }
-        None => ProjectMetadata::discover(&project_path, &system)?,
+        // `uv check --script` passes the script as a check path. Disable uv metadata-based
+        // analysis for scripts until support is implemented in a follow-up.
+        None if check_paths.is_empty() => ProjectMetadata::discover(&project_path, &system)?,
+        None => ProjectMetadata::discover_without_uv(&project_path, &system)?,
     };
 
     if watch && project_metadata.has_uv_workspace() {
@@ -170,12 +167,10 @@ fn run_check(args: CheckCommand) -> anyhow::Result<ExitStatus> {
         ));
     }
 
-    // Use uv to discover workspace settings without checking sibling workspace members by default.
+    // Restrict checking to the selected uv workspace member, excluding siblings by default.
     if check_paths.is_empty()
-        && explicit_project_path.is_none()
         && let Some(workspace_member) = project_metadata.uv_workspace_member()
         && workspace_member != project_metadata.root()
-        && workspace_member.starts_with(project_metadata.root())
     {
         check_paths.push(workspace_member.to_path_buf());
     }

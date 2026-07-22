@@ -11,7 +11,7 @@ use super::pyproject::{ResolveRequiresPythonError, resolve_requires_python_lower
 use super::python_version::SupportedPythonVersion;
 
 #[derive(Debug, Clone, PartialEq, Eq, get_size2::GetSize)]
-pub struct UvWorkspace {
+pub(super) struct UvWorkspace {
     root: SystemPathBuf,
     member: Option<SystemPathBuf>,
     environment: Option<SystemPathBuf>,
@@ -19,7 +19,7 @@ pub struct UvWorkspace {
 }
 
 impl UvWorkspace {
-    pub fn discover(path: &SystemPath, system: &dyn System) -> Option<Self> {
+    pub(super) fn discover(path: &SystemPath, system: &dyn System) -> Option<Self> {
         let uv = system
             .env_var(EnvVars::UV)
             .unwrap_or_else(|_| "uv".to_string());
@@ -60,19 +60,13 @@ impl UvWorkspace {
         }
     }
 
-    pub fn from_metadata(
+    pub(super) fn from_metadata(
         path: &SystemPath,
         metadata: &[u8],
         system: &dyn System,
     ) -> Result<Self, UvWorkspaceError> {
         let metadata = serde_json::from_slice::<WorkspaceMetadata>(metadata)
             .map_err(UvWorkspaceError::InvalidMetadata)?;
-
-        if metadata.schema.version != "preview" {
-            return Err(UvWorkspaceError::UnsupportedSchemaVersion(
-                metadata.schema.version,
-            ));
-        }
 
         let requires_python = resolve_requires_python_lower_bound(&RangedValue::new(
             metadata.requires_python,
@@ -114,19 +108,19 @@ impl UvWorkspace {
         })
     }
 
-    pub fn root(&self) -> &SystemPath {
+    pub(super) fn root(&self) -> &SystemPath {
         &self.root
     }
 
-    pub fn member(&self) -> Option<&SystemPath> {
+    pub(super) fn member(&self) -> Option<&SystemPath> {
         self.member.as_deref()
     }
 
-    pub fn environment(&self) -> Option<&SystemPath> {
+    pub(super) fn environment(&self) -> Option<&SystemPath> {
         self.environment.as_deref()
     }
 
-    pub fn requires_python(&self) -> Option<&RangedValue<SupportedPythonVersion>> {
+    pub(super) fn requires_python(&self) -> Option<&RangedValue<SupportedPythonVersion>> {
         self.requires_python.as_ref()
     }
 }
@@ -149,12 +143,9 @@ fn existing_directory(
 }
 
 #[derive(Debug, Error)]
-pub enum UvWorkspaceError {
+pub(super) enum UvWorkspaceError {
     #[error("invalid `uv workspace metadata` JSON: {0}")]
     InvalidMetadata(serde_json::Error),
-
-    #[error("unsupported `uv workspace metadata` schema version `{0}`")]
-    UnsupportedSchemaVersion(String),
 
     #[error("invalid `requires_python` returned by `uv workspace metadata`: {0}")]
     InvalidRequiresPython(ResolveRequiresPythonError),
@@ -180,17 +171,11 @@ pub enum UvWorkspaceError {
 
 #[derive(Deserialize)]
 struct WorkspaceMetadata {
-    schema: WorkspaceMetadataSchema,
     workspace_root: PathBuf,
     environment: Option<WorkspaceEnvironment>,
     requires_python: VersionSpecifiers,
     #[serde(default)]
     members: Vec<WorkspaceMember>,
-}
-
-#[derive(Deserialize)]
-struct WorkspaceMetadataSchema {
-    version: String,
 }
 
 #[derive(Deserialize)]
@@ -220,28 +205,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unsupported_schema() {
-        let system = TestSystem::default();
-        let metadata = br#"{
-            "schema": { "version": "future" },
-            "workspace_root": "/app",
-            "requires_python": ">=3.8"
-        }"#;
-
-        assert!(matches!(
-            UvWorkspace::from_metadata(SystemPath::new("/app"), metadata, &system),
-            Err(UvWorkspaceError::UnsupportedSchemaVersion(version)) if version == "future"
-        ));
-    }
-
-    #[test]
     fn members_can_be_omitted() -> anyhow::Result<()> {
         let system = TestSystem::default();
         system
             .memory_file_system()
             .write_file_all("/app/pyproject.toml", "[tool.uv.workspace]")?;
         let metadata = br#"{
-            "schema": { "version": "preview" },
             "workspace_root": "/app",
             "requires_python": ">=3.8"
         }"#;
