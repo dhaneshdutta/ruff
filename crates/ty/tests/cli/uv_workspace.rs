@@ -1,5 +1,5 @@
 #[cfg(feature = "test-uv")]
-use std::process::Command;
+use std::{path::Path, process::Command};
 
 use insta_cmd::assert_cmd_snapshot;
 
@@ -42,7 +42,29 @@ requires-python = ">=3.8"
 // binary cache layout.
 
 #[cfg(feature = "test-uv")]
-fn command_with_uv(case: &CliTest) -> Command {
+fn command_with_uv(case: &CliTest, virtual_env: Option<&Path>) -> anyhow::Result<Option<Command>> {
+    // TODO: Remove this capability check once CI's pinned uv supports `--include-environment`.
+    let help = Command::new("uv")
+        .args(["workspace", "metadata", "--help"])
+        .output()?;
+    if !String::from_utf8_lossy(&help.stdout).contains("--include-environment") {
+        return Ok(None);
+    }
+
+    let mut sync = Command::new("uv");
+    sync.current_dir(case.root())
+        .args(["workspace", "metadata", "--sync"])
+        .env("UV_CACHE_DIR", case.root().join("cache"))
+        .env("UV_OFFLINE", "1")
+        .env("UV_PYTHON_DOWNLOADS", "never");
+    if let Some(virtual_env) = virtual_env {
+        sync.arg("--active").env("VIRTUAL_ENV", virtual_env);
+    }
+    anyhow::ensure!(
+        sync.output()?.status.success(),
+        "failed to prepare uv workspace"
+    );
+
     let mut command = case.command();
     command
         .env("TY_UV", "1")
@@ -51,8 +73,11 @@ fn command_with_uv(case: &CliTest) -> Command {
         .env("UV_OFFLINE", "1")
         .env("UV_PYTHON_DOWNLOADS", "never")
         .env("PATH", std::env::var_os("PATH").unwrap_or_default());
+    if let Some(virtual_env) = virtual_env {
+        command.env("VIRTUAL_ENV", virtual_env);
+    }
 
-    command
+    Ok(Some(command))
 }
 
 #[cfg(feature = "test-uv")]
@@ -65,8 +90,12 @@ fn uses_uv_workspace_root_without_checking_siblings() -> anyhow::Result<()> {
         "import shared\nvalue: int = 'wrong'",
     )?;
 
-    let mut command = command_with_uv(&case);
-    command.current_dir(case.root().join("packages/member"));
+    let Some(mut command) = command_with_uv(&case, None)? else {
+        return Ok(());
+    };
+    command
+        .current_dir(case.root().join("packages/member"))
+        .arg(".");
 
     assert_cmd_snapshot!(command, @r#"
     success: false
@@ -92,12 +121,14 @@ fn uses_uv_workspace_root_without_checking_siblings() -> anyhow::Result<()> {
 
 #[cfg(feature = "test-uv")]
 #[test]
-fn explicit_path_disables_uv_workspace_discovery() -> anyhow::Result<()> {
+fn explicit_file_path_disables_uv_workspace_discovery() -> anyhow::Result<()> {
     let case = workspace_case()?;
     case.write_file("shared.py", "value: int = 1")?;
     case.write_file("packages/member/member.py", "import shared")?;
 
-    let mut command = command_with_uv(&case);
+    let Some(mut command) = command_with_uv(&case, None)? else {
+        return Ok(());
+    };
     command
         .current_dir(case.root().join("packages/member"))
         .arg("member.py");
@@ -112,13 +143,114 @@ fn explicit_path_disables_uv_workspace_discovery() -> anyhow::Result<()> {
 
 #[cfg(feature = "test-uv")]
 #[test]
+fn explicit_directory_path_uses_uv_workspace_discovery() -> anyhow::Result<()> {
+    let case = workspace_case()?;
+    case.write_file("shared.py", "value: int = 1")?;
+    case.write_file("packages/member/member.py", "import shared")?;
+
+    let Some(mut command) = command_with_uv(&case, None)? else {
+        return Ok(());
+    };
+    command
+        .current_dir(case.root().join("packages/member"))
+        .arg(".");
+
+    assert_cmd_snapshot!(command, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    All checks passed!
+
+    ----- stderr -----
+    ");
+    assert!(case.root().join(".venv").is_dir());
+
+    Ok(())
+}
+
+#[cfg(feature = "test-uv")]
+#[test]
+fn explicit_workspace_member_directory_uses_workspace_configuration() -> anyhow::Result<()> {
+    let case = workspace_case()?;
+    case.write_file(
+        "pyproject.toml",
+        r#"
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.ty.rules]
+invalid-assignment = "ignore"
+"#,
+    )?;
+    case.write_file("packages/member/member.py", "value: int = 'wrong'")?;
+
+    let Some(mut command) = command_with_uv(&case, None)? else {
+        return Ok(());
+    };
+    command.arg("packages/member");
+
+    assert_cmd_snapshot!(command, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    All checks passed!
+
+    ----- stderr -----
+    ");
+
+    Ok(())
+}
+
+#[cfg(feature = "test-uv")]
+#[test]
+fn selected_workspace_member_excludes_nested_member() -> anyhow::Result<()> {
+    let case = workspace_case()?;
+    case.write_file(
+        "pyproject.toml",
+        r#"
+[tool.uv.workspace]
+members = ["packages/*", "packages/member/nested"]
+"#,
+    )?;
+    case.write_file(
+        "packages/member/nested/pyproject.toml",
+        r#"
+[project]
+name = "nested"
+version = "0.1.0"
+requires-python = ">=3.8"
+"#,
+    )?;
+    case.write_file("packages/member/nested/nested.py", "value: int = 'wrong'")?;
+
+    let Some(mut command) = command_with_uv(&case, None)? else {
+        return Ok(());
+    };
+    command.args(["--exclude", "packages/member/nested", "packages/member"]);
+
+    assert_cmd_snapshot!(command, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    All checks passed!
+
+    ----- stderr -----
+    ");
+
+    Ok(())
+}
+
+#[cfg(feature = "test-uv")]
+#[test]
 fn forwards_active_environment_to_uv() -> anyhow::Result<()> {
     let case = workspace_case()?;
     let environment = case.root().join("isolated");
-    let mut command = command_with_uv(&case);
+    let Some(mut command) = command_with_uv(&case, Some(&environment))? else {
+        return Ok(());
+    };
     command
         .current_dir(case.root().join("packages/member"))
-        .env("VIRTUAL_ENV", &environment)
+        .arg(".")
         .env_remove("UV_PROJECT_ENVIRONMENT");
 
     assert_cmd_snapshot!(command, @"
@@ -178,9 +310,12 @@ fn finds_uv_on_path_without_uv_environment_variable() -> anyhow::Result<()> {
     case.write_file("shared.py", "value: int = 1")?;
     case.write_file("packages/member/member.py", "import shared")?;
 
-    let mut command = command_with_uv(&case);
+    let Some(mut command) = command_with_uv(&case, None)? else {
+        return Ok(());
+    };
     command
         .current_dir(case.root().join("packages/member"))
+        .arg(".")
         .env_remove("UV");
 
     assert_cmd_snapshot!(command, @"
@@ -199,12 +334,16 @@ fn finds_uv_on_path_without_uv_environment_variable() -> anyhow::Result<()> {
 #[test]
 fn reports_uv_workspace_python_version_source() -> anyhow::Result<()> {
     let case = workspace_case()?;
+    case.write_file(".python-version", "3.12")?;
     case.write_file("packages/member/member.py", "PythonFinalizationError")?;
 
     for output_format in ["full", "concise"] {
-        let mut command = command_with_uv(&case);
+        let Some(mut command) = command_with_uv(&case, None)? else {
+            return Ok(());
+        };
         command
             .current_dir(case.root().join("packages/member"))
+            .arg(".")
             .arg("--output-format")
             .arg(output_format);
 

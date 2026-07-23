@@ -2131,13 +2131,14 @@ impl SysPrefixPathOrigin {
     /// Python environment).
     pub(crate) const fn must_be_virtual_env(&self) -> bool {
         match self {
-            Self::LocalVenv | Self::VirtualEnvVar | Self::UvWorkspace => true,
+            Self::LocalVenv | Self::VirtualEnvVar => true,
             Self::ConfigFileSetting(..)
             | Self::PythonCliFlag
             | Self::Editor
             | Self::DerivedFromPyvenvCfg
             | Self::CondaPrefixVar
             | Self::PythonBinary
+            | Self::UvWorkspace
             | Self::SelfEnvironment => false,
         }
     }
@@ -2625,6 +2626,18 @@ mod tests {
             minor_version: 12,
             free_threaded: false,
             origin: SysPrefixPathOrigin::PythonCliFlag,
+            virtual_env: None,
+        };
+        test.run();
+    }
+
+    #[test]
+    fn can_find_site_packages_directory_no_virtual_env_at_origin_uv_workspace() {
+        let test = PythonEnvironmentTestCase {
+            system: TestSystem::default(),
+            minor_version: 12,
+            free_threaded: false,
+            origin: SysPrefixPathOrigin::UvWorkspace,
             virtual_env: None,
         };
         test.run();

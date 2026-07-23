@@ -134,12 +134,10 @@ impl System for OsSystem {
         &self,
         program: &str,
         args: &[&str],
-        environment: &[(&str, &str)],
         current_directory: &SystemPath,
     ) -> Result<Output> {
         Command::new(program)
             .args(args)
-            .envs(environment.iter().copied())
             .current_dir(current_directory.as_std_path())
             .output()
     }

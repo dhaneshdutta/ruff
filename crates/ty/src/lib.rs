@@ -20,7 +20,7 @@ use ruff_db::diagnostic::{
     Diagnostic, DiagnosticId, DisplayDiagnosticConfig, DisplayDiagnostics, Severity,
 };
 use ruff_db::files::File;
-use ruff_db::system::{OsSystem, SystemPath, SystemPathBuf};
+use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
 use ruff_db::{STACK_SIZE, max_parallelism};
 use ruff_diagnostics::Applicability;
 use salsa::Database;
@@ -128,11 +128,12 @@ fn run_check(args: CheckCommand) -> anyhow::Result<ExitStatus> {
         .transpose()?
         .unwrap_or_else(|| cwd.clone());
 
-    let mut check_paths: Vec<_> = args
+    let check_paths: Vec<_> = args
         .paths
         .iter()
         .map(|path| SystemPath::absolute(path, &cwd))
         .collect();
+
     let mode = if args.fix {
         MainLoopMode::Fix(FixMode::ApplyFixes)
     } else if args.add_ignore {
@@ -155,9 +156,14 @@ fn run_check(args: CheckCommand) -> anyhow::Result<ExitStatus> {
         Some(config_file) => {
             ProjectMetadata::from_config_file(config_file.clone(), &project_path, &system)?
         }
-        // `uv check --script` passes the script as a check path. Disable uv metadata-based
-        // analysis for scripts until support is implemented in a follow-up.
-        None if check_paths.is_empty() => ProjectMetadata::discover(&project_path, &system)?,
+        // `uv check --script` passes a file as its check path, while workspace package selection
+        // passes directories. Keep workspace discovery for selected packages without accidentally
+        // applying workspace metadata to scripts.
+        None if check_paths.is_empty()
+            || check_paths.iter().any(|path| system.is_directory(path)) =>
+        {
+            ProjectMetadata::discover(&project_path, &system)?
+        }
         None => ProjectMetadata::discover_without_uv(&project_path, &system)?,
     };
 
@@ -165,14 +171,6 @@ fn run_check(args: CheckCommand) -> anyhow::Result<ExitStatus> {
         return Err(anyhow!(
             "`--watch` is not supported with uv workspace integration"
         ));
-    }
-
-    // Restrict checking to the selected uv workspace member, excluding siblings by default.
-    if check_paths.is_empty()
-        && let Some(workspace_member) = project_metadata.uv_workspace_member()
-        && workspace_member != project_metadata.root()
-    {
-        check_paths.push(workspace_member.to_path_buf());
     }
 
     project_metadata.apply_configuration_files(&system)?;

@@ -1,21 +1,20 @@
 use std::path::PathBuf;
 
-use pep440_rs::VersionSpecifiers;
+use pep440_rs::Version;
 use ruff_db::system::{System, SystemPath, SystemPathBuf};
+use ruff_python_ast::PythonVersion;
 use ruff_ranged_value::{RangedValue, ValueSource};
 use serde::Deserialize;
 use thiserror::Error;
 use ty_static::EnvVars;
 
-use super::pyproject::{ResolveRequiresPythonError, resolve_requires_python_lower_bound};
 use super::python_version::SupportedPythonVersion;
 
 #[derive(Debug, Clone, PartialEq, Eq, get_size2::GetSize)]
 pub(super) struct UvWorkspace {
     root: SystemPathBuf,
-    member: Option<SystemPathBuf>,
     environment: Option<SystemPathBuf>,
-    requires_python: Option<RangedValue<SupportedPythonVersion>>,
+    python_version: Option<RangedValue<SupportedPythonVersion>>,
 }
 
 impl UvWorkspace {
@@ -24,15 +23,17 @@ impl UvWorkspace {
             .env_var(EnvVars::UV)
             .unwrap_or_else(|_| "uv".to_string());
 
-        let virtual_env = system.env_var(EnvVars::VIRTUAL_ENV).ok();
-        let environment = virtual_env
-            .as_deref()
-            .map(|path| ("UV_PROJECT_ENVIRONMENT", path));
-
+        // `uv check` has already selected and synchronized the environment. Keep this query
+        // read-only so package selection and `--isolated` aren't overwritten by a second sync.
         let output = match system.run_command(
             &uv,
-            &["workspace", "metadata", "--sync"],
-            environment.as_slice(),
+            &[
+                "workspace",
+                "metadata",
+                "--frozen",
+                "--include-environment",
+                "--active",
+            ],
             path,
         ) {
             Ok(output) => output,
@@ -68,12 +69,6 @@ impl UvWorkspace {
         let metadata = serde_json::from_slice::<WorkspaceMetadata>(metadata)
             .map_err(UvWorkspaceError::InvalidMetadata)?;
 
-        let requires_python = resolve_requires_python_lower_bound(&RangedValue::new(
-            metadata.requires_python,
-            ValueSource::UvWorkspace,
-        ))
-        .map_err(UvWorkspaceError::InvalidRequiresPython)?;
-
         let root = existing_directory(metadata.workspace_root, "workspace root", system)?;
         if !path.starts_with(&root) {
             return Err(UvWorkspaceError::WorkspaceRootNotAncestor {
@@ -82,29 +77,22 @@ impl UvWorkspace {
             });
         }
 
-        let environment = metadata
-            .environment
-            .map(|environment| existing_directory(environment.root, "environment root", system))
-            .transpose()?;
-
-        // Workspace members may be nested. Select the deepest member containing `path`, which is
-        // the package the user is currently operating in.
-        let member = metadata
-            .members
-            .into_iter()
-            .map(|member| member.path)
-            .filter(|member| path.as_std_path().starts_with(member))
-            .max_by_key(|member| member.as_os_str().len());
-        let member = match member {
-            Some(member) => Some(existing_directory(member, "workspace member", system)?),
-            None => None,
+        let (environment, python_version) = match metadata.environment {
+            Some(environment) => (
+                Some(existing_directory(
+                    environment.root,
+                    "environment root",
+                    system,
+                )?),
+                Some(resolve_python_version(&environment.python.version)?),
+            ),
+            None => (None, None),
         };
 
         Ok(Self {
             root,
-            member,
             environment,
-            requires_python,
+            python_version,
         })
     }
 
@@ -112,17 +100,36 @@ impl UvWorkspace {
         &self.root
     }
 
-    pub(super) fn member(&self) -> Option<&SystemPath> {
-        self.member.as_deref()
-    }
-
     pub(super) fn environment(&self) -> Option<&SystemPath> {
         self.environment.as_deref()
     }
 
-    pub(super) fn requires_python(&self) -> Option<&RangedValue<SupportedPythonVersion>> {
-        self.requires_python.as_ref()
+    pub(super) fn python_version(&self) -> Option<&RangedValue<SupportedPythonVersion>> {
+        self.python_version.as_ref()
     }
+}
+
+fn resolve_python_version(
+    version: &Version,
+) -> Result<RangedValue<SupportedPythonVersion>, UvWorkspaceError> {
+    let mut release = version.release().iter().copied();
+    let Some(major) = release.next() else {
+        return Err(UvWorkspaceError::InvalidPythonVersion(version.clone()));
+    };
+    let Some(minor) = release.next() else {
+        return Err(UvWorkspaceError::InvalidPythonVersion(version.clone()));
+    };
+    let Ok(major) = u8::try_from(major) else {
+        return Err(UvWorkspaceError::InvalidPythonVersion(version.clone()));
+    };
+    let Ok(minor) = u8::try_from(minor) else {
+        return Err(UvWorkspaceError::InvalidPythonVersion(version.clone()));
+    };
+    let Ok(version) = SupportedPythonVersion::try_from(PythonVersion::from((major, minor))) else {
+        return Err(UvWorkspaceError::InvalidPythonVersion(version.clone()));
+    };
+
+    Ok(RangedValue::new(version, ValueSource::UvWorkspace))
 }
 
 fn existing_directory(
@@ -147,8 +154,8 @@ pub(super) enum UvWorkspaceError {
     #[error("invalid `uv workspace metadata` JSON: {0}")]
     InvalidMetadata(serde_json::Error),
 
-    #[error("invalid `requires_python` returned by `uv workspace metadata`: {0}")]
-    InvalidRequiresPython(ResolveRequiresPythonError),
+    #[error("unsupported Python version `{0}` returned by `uv workspace metadata`")]
+    InvalidPythonVersion(Version),
 
     #[error("non-Unicode {description} returned by `uv workspace metadata`: `{path}`", path = path.display())]
     NonUnicodePath {
@@ -173,19 +180,17 @@ pub(super) enum UvWorkspaceError {
 struct WorkspaceMetadata {
     workspace_root: PathBuf,
     environment: Option<WorkspaceEnvironment>,
-    requires_python: VersionSpecifiers,
-    #[serde(default)]
-    members: Vec<WorkspaceMember>,
 }
 
 #[derive(Deserialize)]
 struct WorkspaceEnvironment {
     root: PathBuf,
+    python: WorkspacePython,
 }
 
 #[derive(Deserialize)]
-struct WorkspaceMember {
-    path: PathBuf,
+struct WorkspacePython {
+    version: Version,
 }
 
 #[cfg(test)]
@@ -205,19 +210,68 @@ mod tests {
     }
 
     #[test]
-    fn members_can_be_omitted() -> anyhow::Result<()> {
+    fn environment_can_be_omitted() -> anyhow::Result<()> {
         let system = TestSystem::default();
         system
             .memory_file_system()
             .write_file_all("/app/pyproject.toml", "[tool.uv.workspace]")?;
         let metadata = br#"{
-            "workspace_root": "/app",
-            "requires_python": ">=3.8"
+            "workspace_root": "/app"
         }"#;
 
         let workspace = UvWorkspace::from_metadata(SystemPath::new("/app"), metadata, &system)?;
 
-        assert!(workspace.member().is_none());
+        assert!(workspace.environment().is_none());
+        assert!(workspace.python_version().is_none());
+
+        Ok(())
+    }
+
+    #[test]
+    fn uses_environment_python_version() -> anyhow::Result<()> {
+        let system = TestSystem::default();
+        system.memory_file_system().write_files_all([
+            ("/app/pyproject.toml", "[tool.uv.workspace]"),
+            ("/env/marker", ""),
+        ])?;
+        let metadata = br#"{
+            "workspace_root": "/app",
+            "environment": {
+                "root": "/env",
+                "python": { "version": "3.13.5" }
+            }
+        }"#;
+
+        let workspace = UvWorkspace::from_metadata(SystemPath::new("/app"), metadata, &system)?;
+
+        assert_eq!(workspace.environment(), Some(SystemPath::new("/env")));
+        assert_eq!(
+            workspace.python_version().map(ToString::to_string),
+            Some("3.13".to_string())
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unsupported_environment_python_version() -> anyhow::Result<()> {
+        let system = TestSystem::default();
+        system.memory_file_system().write_files_all([
+            ("/app/pyproject.toml", "[tool.uv.workspace]"),
+            ("/env/marker", ""),
+        ])?;
+        let metadata = br#"{
+            "workspace_root": "/app",
+            "environment": {
+                "root": "/env",
+                "python": { "version": "3.16.0" }
+            }
+        }"#;
+
+        assert!(matches!(
+            UvWorkspace::from_metadata(SystemPath::new("/app"), metadata, &system),
+            Err(UvWorkspaceError::InvalidPythonVersion(_))
+        ));
 
         Ok(())
     }

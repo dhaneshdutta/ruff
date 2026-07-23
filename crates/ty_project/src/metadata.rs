@@ -46,8 +46,8 @@ pub struct ProjectMetadata {
     /// the file specified by [`Self::config_file_override`] if it is `Some` (e.g. when using `--config-file <path>`).
     pub(super) options: Options,
 
-    /// Options derived from the uv workspace, with lower precedence than project configuration
-    /// but higher precedence than user-level configuration.
+    /// Options derived from the uv workspace, with higher precedence than project and user-level
+    /// configuration.
     #[cfg_attr(test, serde(skip_serializing_if = "Option::is_none"))]
     uv_workspace_options: Option<Box<Options>>,
 
@@ -420,10 +420,6 @@ impl ProjectMetadata {
         }
     }
 
-    pub fn uv_workspace_member(&self) -> Option<&SystemPath> {
-        self.uv_workspace.as_ref().and_then(uv::UvWorkspace::member)
-    }
-
     pub fn has_uv_workspace(&self) -> bool {
         self.uv_workspace.is_some()
     }
@@ -443,7 +439,7 @@ impl ProjectMetadata {
 
     /// Returns the project's option layers from highest to lowest precedence.
     ///
-    /// `options` is used as the raw base layer between the override and uv workspace options.
+    /// `options` is used as the raw base layer between the uv workspace and user-level options.
     /// Layers can be merged by passing them to [`Options::combine_with`] in iterator order:
     ///
     /// ```ignore
@@ -459,8 +455,8 @@ impl ProjectMetadata {
         self.override_options
             .as_deref()
             .into_iter()
-            .chain(std::iter::once(options))
             .chain(self.uv_workspace_options.as_deref())
+            .chain(std::iter::once(options))
             .chain(
                 self.user_configuration
                     .as_deref()
@@ -492,7 +488,7 @@ impl ProjectMetadata {
         self.uv_workspace_options = self.uv_workspace.as_ref().map(|uv_workspace| {
             Box::new(Options {
                 environment: Some(EnvironmentOptions {
-                    python_version: uv_workspace.requires_python().cloned(),
+                    python_version: uv_workspace.python_version().cloned(),
                     python: uv_workspace
                         .environment()
                         .map(|path| RelativePathBuf::new(path, ValueSource::UvWorkspace)),
@@ -913,7 +909,7 @@ unclosed table, expected `]`
     }
 
     #[test]
-    fn member_ty_configuration_precedes_uv_workspace() -> anyhow::Result<()> {
+    fn member_ty_configuration_selects_project_root() -> anyhow::Result<()> {
         let system = TestSystem::default();
         let root = SystemPathBuf::from("/app");
         let member = root.join("packages/member");
@@ -995,7 +991,16 @@ unclosed table, expected `]`
         let environment = root.join("uv-venv");
 
         system.memory_file_system().write_files_all([
-            (root.join("pyproject.toml"), "[tool.uv.workspace]"),
+            (
+                root.join("pyproject.toml"),
+                r#"
+                [tool.uv.workspace]
+
+                [tool.ty.environment]
+                python = "/project-venv"
+                python-version = "3.10"
+                "#,
+            ),
             (member.join("pyproject.toml"), "[project]\nname = 'member'"),
             (environment.join("marker"), ""),
         ])?;
@@ -1004,11 +1009,10 @@ unclosed table, expected `]`
             "workspace_root": root,
             "environment": {
                 "root": environment,
+                "python": {
+                    "version": "3.13.5",
+                },
             },
-            "requires_python": ">=3.11",
-            "members": [{
-                "path": member,
-            }],
         });
         let uv_workspace =
             UvWorkspace::from_metadata(&member, metadata.to_string().as_bytes(), &system)?;
@@ -1031,7 +1035,7 @@ unclosed table, expected `]`
                 .and_then(|environment| environment.python_version.as_deref())
                 .copied()
                 .map(PythonVersion::from),
-            Some(PythonVersion::PY311)
+            Some(PythonVersion::PY313)
         );
         assert_eq!(
             project_environment
@@ -1073,7 +1077,7 @@ unclosed table, expected `]`
                 .and_then(|environment| environment.python_version.as_deref())
                 .copied()
                 .map(PythonVersion::from),
-            Some(PythonVersion::PY311)
+            Some(PythonVersion::PY313)
         );
         assert_eq!(
             project_environment
@@ -1551,10 +1555,6 @@ unclosed table, expected `]`
     ) -> anyhow::Result<UvWorkspace> {
         let metadata = serde_json::json!({
             "workspace_root": root,
-            "requires_python": ">=3.8",
-            "members": [{
-                "path": member,
-            }],
         });
 
         Ok(UvWorkspace::from_metadata(
